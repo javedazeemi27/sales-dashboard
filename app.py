@@ -29,9 +29,10 @@ st.set_page_config(page_title="Sales Dashboard", page_icon="📊", layout="wide"
 # ------------------------------------------------------------------ login
 def password():
     try:
-        return st.secrets["APP_PASSWORD"]
+        pw = st.secrets["APP_PASSWORD"]
     except Exception:
-        return os.environ.get("APP_PASSWORD", "")
+        pw = os.environ.get("APP_PASSWORD", "")
+    return str(pw).strip().strip('"\'“”‘’').strip()
 
 
 def login():
@@ -40,7 +41,7 @@ def login():
     st.title("📊 Sales Dashboard")
     pw = st.text_input("Password", type="password")
     if st.button("Login"):
-        if password() and hmac.compare_digest(pw, password()):
+        if password() and hmac.compare_digest(pw.strip(), password()):
             st.session_state.ok = True
             st.rerun()
         st.error("Wrong password")
