@@ -38,7 +38,7 @@ def previous_date(history, as_on):
 
 
 # ------------------------------------------------------------------ 1. daily comparison
-def daily_comparison(cur, prev):
+def daily_comparison(cur, prev, src="managers"):
     """Business done between the previous report date and today.
     Same month: today's MTD minus previous MTD. New month: today's MTD is the new business."""
     c_on, p_on = as_date(cur["as_on"]), as_date(prev["as_on"])
@@ -59,7 +59,7 @@ def daily_comparison(cur, prev):
 
     def agg(keys):
         # business from the official Manager report, count of producers from the Consultant report
-        g = m.groupby(keys).agg(prev=("prev", "sum"), mtd=(BIZ_MTD, "sum"),
+        g = (m if src == "managers" else p).groupby(keys).agg(prev=("prev", "sum"), mtd=(BIZ_MTD, "sum"),
                                 day=("day", "sum")).reset_index()
         w = p.groupby(keys)["day"].apply(lambda s: int((s > 0).sum())).rename("writers").reset_index()
         g = g.merge(w, on=keys, how="outer").fillna({"prev": 0, "mtd": 0, "day": 0, "writers": 0})
@@ -87,7 +87,7 @@ def daily_comparison(cur, prev):
 
 
 # ------------------------------------------------------------------ 2. month on month
-def month_on_month(history, region_filter=None):
+def month_on_month(history, region_filter=None, src="managers"):
     """Monthly business = MTD on the last uploaded date of each month."""
     last = {}
     for d in history:
@@ -97,7 +97,7 @@ def month_on_month(history, region_filter=None):
     months = sorted(last)
     frames = []
     for k in months:
-        p = history[last[k]]["managers"]
+        p = history[last[k]][src]
         if region_filter:
             p = region_filter(p)
         g = p.groupby(["region", "branch"])[BIZ_MTD].sum().rename(k.strftime("%b-%Y"))
@@ -126,7 +126,7 @@ def month_on_month(history, region_filter=None):
     return out, note, used
 
 
-def same_date_last_month(history, as_on, region_filter=None):
+def same_date_last_month(history, as_on, region_filter=None, src="managers"):
     """MTD today vs MTD on the same (or nearest earlier) day of last month: a fair growth check."""
     today = as_date(as_on)
     target = today - pd.DateOffset(months=1)
@@ -135,7 +135,7 @@ def same_date_last_month(history, as_on, region_filter=None):
     if not cands:
         return None
     ref = max(cands, key=as_date)
-    a, b = history[as_on]["managers"], history[ref]["managers"]
+    a, b = history[as_on][src], history[ref][src]
     if region_filter:
         a, b = region_filter(a), region_filter(b)
     ga = a.groupby("region")[BIZ_MTD].sum().rename(f"MTD {as_on}")

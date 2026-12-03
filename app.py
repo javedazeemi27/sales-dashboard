@@ -15,6 +15,7 @@ import streamlit as st
 
 import analysis as A
 import combine as C
+import strength as S
 import parsers as P
 import reports as R
 
@@ -164,6 +165,10 @@ def apply_filters(data, region, branch, manager):
     return {**data, "producers": f(data["producers"]), "managers": f(data["managers"])}
 
 
+def cases_txt(v):
+    return f"{v:,.0f}" if float(v).is_integer() else f"{v:,.2f}"
+
+
 def money(v):
     return f"{v/1e6:,.1f} M" if abs(v) >= 1e6 else f"{v:,.0f}"
 
@@ -173,18 +178,22 @@ def dashboard_page():
     if not dates:
         st.info("No reports uploaded yet. Go to **Upload** first.")
         return
-    top = st.columns([1, 1, 1, 1])
+    top = st.columns([1, 1, 1, 1, 1])
     as_on = top[0].selectbox("Report date", dates)
+    category = top[1].selectbox("Category", R.CATEGORIES,
+                                help="Manager = Manager reports, DSF = Direct Sales Force (Consultant) reports")
     data = load(as_on, stamp(as_on))
     p = data["producers"]
     regions = ["All"] + [r for r in P.REGIONS if r in set(p["region"])]
-    region = top[1].selectbox("Region", regions)
+    region = top[2].selectbox("Region", regions)
     pr = p if region == "All" else p[p["region"] == region]
-    branch = top[2].selectbox("Branch", ["All"] + sorted(pr["branch"].dropna().unique()))
+    branch = top[3].selectbox("Branch", ["All"] + sorted(pr["branch"].dropna().unique()))
     pb = pr if branch == "All" else pr[pr["branch"] == branch]
-    mgr_names = sorted(set(pb["manager_name"].dropna()) |
-                       set(data["managers"].query("region in @pb.region.unique()")["agent_name"]))
-    manager = top[3].selectbox("Manager / Team", ["All"] + mgr_names)
+    mg = data["managers"]
+    mg = mg if region == "All" else mg[mg["region"] == region]
+    mg = mg if branch == "All" else mg[mg["branch"] == branch]
+    mgr_names = sorted(set(pb["manager_name"].dropna()) | set(mg["agent_name"].dropna()))
+    manager = top[4].selectbox("Manager / Team", ["All"] + mgr_names)
 
     fd = apply_filters(data, region, branch, manager)
     fp = fd["producers"]
@@ -192,43 +201,54 @@ def dashboard_page():
         st.warning("No data for this selection.")
         return
 
-    fm = fd["managers"]  # official Manager report: business totals
+    fm = fd["managers"]
+    src = fm if category == "Manager" else fp  # business source for this category
+    srcc = R.add_cases(src)
+    st.caption(f"Category: **{category}**. Figures from the "
+               + ("Manager reports (010307 and Product Wise - Manager)." if category == "Manager"
+                  else "DSF / Consultant reports (010308 and Product Wise - Consultant)."))
     k = st.columns(6)
-    k[0].metric("DSF Headcount", f"{len(fp):,}", f"{int((fp.mtd_new_business > 0).sum())} active MTD", delta_color="off")
-    k[1].metric("MTD Business", money(fm.mtd_new_business.sum()))
-    k[2].metric("YTD Business", money(fm.ytd_new_business.sum()))
-    k[3].metric("YTD Withdrawal", money(fm.ytd_withdrawal.sum()))
-    k[4].metric("YTD Inc/(Dec)", money(fm.ytd_increase.sum()))
-    k[5].metric("Avg AUM Monthly", money(fm.avg_aum_monthly.sum()))
-    fpc, fmc = R.add_cases(fp), R.add_cases(fm)
+    if category == "Manager":
+        k[0].metric("Managers", f"{len(fm):,}")
+        prod_mtd = int(fm.producers.sum())
+    else:
+        k[0].metric("DSF Headcount", f"{len(fp):,}")
+        prod_mtd = int((fp.mtd_new_business > 0).sum())
+    k[1].metric("MTD Business", money(src.mtd_new_business.sum()))
+    k[2].metric("YTD Business", money(src.ytd_new_business.sum()))
+    k[3].metric("YTD Withdrawal", money(src.ytd_withdrawal.sum()))
+    k[4].metric("YTD Inc/(Dec)", money(src.ytd_increase.sum()))
+    k[5].metric("Avg AUM Monthly", money(src.avg_aum_monthly.sum()))
     k2 = st.columns(6)
-    k2[0].metric("MTD Producers (Mgr + DSF)",
-                 f"{int(fm.producers.sum() + (fp.mtd_new_business > 0).sum()):,}")
-    k2[1].metric("MTD Cases (MBT + LKP)", f"{fmc.mtd_cases.sum() + fpc.mtd_cases.sum():,.2f}".rstrip("0").rstrip("."))
-    k2[2].metric("YTD Cases (MBT + LKP)", f"{fmc.ytd_cases.sum() + fpc.ytd_cases.sum():,.2f}".rstrip("0").rstrip("."))
+    k2[0].metric("MTD Producers", f"{prod_mtd:,}")
+    if category == "DSF":
+        k2[1].metric("YTD Producers", f"{int((fp.ytd_new_business > 0).sum()):,}")
+    k2[2].metric("MTD Cases (MBT + LKP)", cases_txt(srcc.mtd_cases.sum()))
+    k2[3].metric("YTD Cases (MBT + LKP)", cases_txt(srcc.ytd_cases.sum()))
 
-    tables = R.build_tables(fd)
+    tables = R.build_tables(fd, category)
     c1, c2 = st.columns(2)
     group = "branch" if region != "All" or branch != "All" else "region"
-    g = fm.groupby(group)[["ytd_new_business", "ytd_withdrawal"]].sum().reset_index()
+    g = src.groupby(group)[["ytd_new_business", "ytd_withdrawal"]].sum().reset_index()
     g = g.melt(group, var_name="Measure", value_name="Amount")
     g["Measure"] = g["Measure"].map({"ytd_new_business": "YTD Business", "ytd_withdrawal": "YTD Withdrawal"})
     c1.plotly_chart(px.bar(g, x=group, y="Amount", color="Measure", barmode="group",
                            title=f"YTD business by {group}", labels={group: ""}),
                     width="stretch")
     prod = pd.DataFrame({"Product": P.PRODUCTS,
-                         "Contribution": [fm[f"ytd_{x.lower()}_contribution"].sum() for x in P.PRODUCTS]})
+                         "Contribution": [src[f"ytd_{x.lower()}_contribution"].sum() for x in P.PRODUCTS]})
     c2.plotly_chart(px.bar(prod, x="Product", y="Contribution", title="YTD contribution by product"),
                     width="stretch")
 
     # downloads
-    label = "_".join(x.replace(" ", "") for x in (region, branch, manager) if x != "All") or "All"
+    label = "_".join(x.replace(" ", "") for x in (category, region, branch, manager) if x != "All")
     base = f"Sales_Report_{as_on}_{label}"
     tmp = Path(tempfile.mkdtemp())
     d1, d2, _ = st.columns([1, 1, 4])
-    xlsx = R.to_excel(tables, as_on, str(tmp / f"{base}.xlsx"))
+    xlsx = R.to_excel(tables, as_on, str(tmp / f"{base}.xlsx"),
+                      subtitles={n: f"Category: {category}" for n in tables})
     d1.download_button("⬇️ Download Excel", Path(xlsx).read_bytes(), f"{base}.xlsx", width="stretch")
-    pdf = R.to_pdf(tables, as_on, str(tmp / f"{base}.pdf"))
+    pdf = R.to_pdf(tables, as_on, str(tmp / f"{base}.pdf"), title=f"Sales Performance Report - {category}")
     d2.download_button("⬇️ Download PDF", Path(pdf).read_bytes(), f"{base}.pdf", width="stretch")
 
     for tab, (name, df) in zip(st.tabs(list(tables)), tables.items()):
@@ -260,8 +280,11 @@ def analysis_page():
         st.info("No reports uploaded yet. Go to **Upload** first.")
         return
     st.header("Analysis")
-    top = st.columns(4)
+    top = st.columns(5)
     as_on = top[0].selectbox("Report date", dates)
+    category = top[4].selectbox("Category (daily / monthly)", R.CATEGORIES,
+                                help="Manager = Manager reports, DSF = Consultant reports")
+    src = "managers" if category == "Manager" else "producers"
     history = {d: load(d, stamp(d)) for d in dates}
     data = history[as_on]
     p = data["producers"]
@@ -281,6 +304,7 @@ def analysis_page():
           for d, v in history.items()}
     cur = fh[as_on]
     tables, notes = {}, []
+    dl = st.columns([1, 1, 4])  # download buttons, filled once all tables are built
     tabs = st.tabs(["Today vs Previous Day", "Month on Month", "Manager Ranking",
                     "Inactive Producers", "New Joiners"])
 
@@ -296,9 +320,9 @@ def analysis_page():
                    "nothing to compare with. Upload the previous day's Retention reports.")
         else:
             prev = st.selectbox("Compare with (earlier uploaded report)", earlier, index=0)
-            daily, note = A.daily_comparison(cur, fh[prev])
-            dates_txt = f"Comparison: {as_on} (current) vs {prev} (previous)"
-            banner(f"Comparison: **{as_on}** (current) vs **{prev}** (previous). {note}")
+            daily, note = A.daily_comparison(cur, fh[prev], src)
+            dates_txt = f"{category} - Comparison: {as_on} (current) vs {prev} (previous)"
+            banner(f"{category} - Comparison: **{as_on}** (current) vs **{prev}** (previous). {note}")
             fp = daily["Daily - Region"]
             c = st.columns(3)
             c[0].metric(f"Business {prev} → {as_on}", money(fp["Business Today"].iloc[-1]))
@@ -312,13 +336,13 @@ def analysis_page():
             notes.append(f"{dates_txt}. {note}")
 
     with tabs[1]:
-        mom, note, used = A.month_on_month(fh)
-        banner(f"Months compared: **{used}**")
+        mom, note, used = A.month_on_month(fh, src=src)
+        banner(f"{category} - Months compared: **{used}**")
         st.caption(note)
-        same = A.same_date_last_month(fh, as_on)
+        same = A.same_date_last_month(fh, as_on, src=src)
         if same is not None:
             ref = [c[4:] for c in same.columns if c.startswith("MTD ") and c[4:] != as_on][0]
-            txt = f"MTD {as_on} vs MTD {ref} (same date last month)"
+            txt = f"{category} - MTD {as_on} vs MTD {ref} (same date last month)"
             st.subheader(f"MTD vs same date last month  ·  {as_on} vs {ref}")
             show_table(same)
             tables["MoM - Same Date Last Month"] = same
@@ -326,7 +350,7 @@ def analysis_page():
         for name, df in mom.items():
             st.subheader(name.replace("MoM - ", "Month on month - "))
             show_table(df)
-            subs[name] = f"Months compared: {used}"
+            subs[name] = f"{category} - Months compared: {used}"
         tables.update(mom)
         notes.append(f"Months compared: {used}. {note}")
 
@@ -365,27 +389,90 @@ def analysis_page():
         notes.append(f"New joiners: joined {start} to {as_on}.")
 
     label = "_".join(x.replace(" ", "") for x in (region, branch) if x != "All") or "All"
-    base = f"Sales_Analysis_{as_on}_{label}"
+    base = f"Sales_Analysis_{as_on}_{category}_{label}"
     tmp = Path(tempfile.mkdtemp())
     note = " ".join([R.NOTE] + notes)
-    with top[3]:
-        st.write("")
-        xlsx = R.to_excel(tables, as_on, str(tmp / f"{base}.xlsx"), subtitles=subs)
-        st.download_button("⬇️ Analysis Excel", Path(xlsx).read_bytes(), f"{base}.xlsx",
-                           width="stretch")
-        pdf = R.to_pdf(tables, as_on, str(tmp / f"{base}.pdf"), title="Sales Analysis",
-                       columns={}, group=set(), note=note, subtitles=subs)
-        st.download_button("⬇️ Analysis PDF", Path(pdf).read_bytes(), f"{base}.pdf",
-                           width="stretch")
+    xlsx = R.to_excel(tables, as_on, str(tmp / f"{base}.xlsx"), subtitles=subs)
+    dl[0].download_button("⬇️ Analysis Excel", Path(xlsx).read_bytes(), f"{base}.xlsx",
+                          width="stretch")
+    pdf = R.to_pdf(tables, as_on, str(tmp / f"{base}.pdf"), title="Sales Analysis",
+                   columns={}, group=set(), note=note, subtitles=subs)
+    dl[1].download_button("⬇️ Analysis PDF", Path(pdf).read_bytes(), f"{base}.pdf",
+                          width="stretch")
+
+
+
+# ------------------------------------------------------------------ manager strength
+def strength_page():
+    dates = report_dates()
+    if not dates:
+        st.info("No reports uploaded yet. Go to **Upload** first.")
+        return
+    st.header("Manager Strength (Region / Branch / Manager wise)")
+    top = st.columns(4)
+    as_on = top[0].selectbox("Report date", dates)
+    history = {d: load(d, stamp(d)) for d in dates}
+    data = history[as_on]
+    hier = data["hierarchy"]
+    if hier.empty:
+        st.info("Upload the Agency Structure reports first (Upload page, box 1).")
+        return
+    last_month = A.as_date(as_on).to_period("M") - 1
+    prev_dates = [d for d in dates if A.as_date(d).to_period("M") == last_month]
+    lm_date = max(prev_dates, key=A.as_date) if prev_dates else None
+    df = S.manager_strength(hier, data["managers"],
+                            history[lm_date]["managers"] if lm_date else None)
+    regions = ["All"] + [r for r in P.REGIONS if r in set(df["Region"])]
+    region = top[1].selectbox("Region", regions)
+    df = df if region == "All" else df[df["Region"] == region]
+    branch = top[2].selectbox("Branch", ["All"] + sorted(df["Branch"].dropna().unique()))
+    df = df if branch == "All" else df[df["Branch"] == branch]
+    manager = top[3].selectbox("Manager / Team", ["All"] + sorted(df["Manager Name"].dropna().unique()))
+    if manager != "All":
+        # the manager plus every manager below them in the reporting line
+        h = hier.set_index("agent_code")
+        below = {c for c in df["manager_code"] if c in h.index and
+                 (h.loc[c, ["manager_name"] + C.LINE_COLS] == manager).any()}
+        df = df[(df["Manager Name"] == manager) | df["manager_code"].isin(below)]
+    sub = (f"Team strength from Agency Structure reports. MTD Producer: Manager report as on {as_on}. "
+           + (f"Last Month Producer: Manager report as on {lm_date}." if lm_date
+              else "Last Month Producer: upload a report from last month to show it."))
+    st.info("📅 " + sub)
+    table = S.with_totals(df)
+    if table.empty:
+        st.warning("No managers for this selection.")
+        return
+    tot = table.iloc[-1]
+    k = st.columns(4)
+    k[0].metric("Managers", f"{len(df):,}")
+    k[1].metric("Team Strength", f"{int(tot['Total']):,}")
+    k[2].metric("MTD Producers", f"{int(tot.get('MTD Producer', 0)):,}")
+    if "Last Month Producer" in table:
+        k[3].metric("Last Month Producers", f"{int(tot['Last Month Producer']):,}")
+    st.caption("IO = Investment Officer, SIO = Senior Investment Officer, IA = Investment Advisor, "
+               "IM = Investment Manager, WM = Wealth Manager, SWM = Senior Wealth Manager, "
+               "RM = Relationship Manager.")
+    label = "_".join(x.replace(" ", "") for x in (region, branch, manager) if x != "All") or "All"
+    base = f"Manager_Strength_{as_on}_{label}"
+    tmp = Path(tempfile.mkdtemp())
+    tables = {"Manager Strength": table}
+    dl = st.columns([1, 1, 4])
+    xlsx = R.to_excel(tables, as_on, str(tmp / f"{base}.xlsx"), subtitles={"Manager Strength": sub})
+    dl[0].download_button("⬇️ Download Excel", Path(xlsx).read_bytes(), f"{base}.xlsx", width="stretch")
+    pdf = R.to_pdf(tables, as_on, str(tmp / f"{base}.pdf"), title="Region / Branch Wise Manager Strength",
+                   columns={}, group=set(), note=sub, subtitles={"Manager Strength": sub})
+    dl[1].download_button("⬇️ Download PDF", Path(pdf).read_bytes(), f"{base}.pdf", width="stretch")
+    show_table(table)
 
 
 # ------------------------------------------------------------------ layout
 with st.sidebar:
     st.title("📊 Sales Dashboard")
-    page = st.radio("Go to", ["Dashboard", "Analysis", "Upload"], label_visibility="collapsed")
+    page = st.radio("Go to", ["Dashboard", "Analysis", "Manager Strength", "Upload"],
+                    label_visibility="collapsed")
     st.caption("Regions: Karachi 1, 2, 3 and Hyderabad")
     if st.button("Log out"):
         st.session_state.clear()
         st.rerun()
 
-{"Upload": upload_page, "Analysis": analysis_page}.get(page, dashboard_page)()
+{"Upload": upload_page, "Analysis": analysis_page, "Manager Strength": strength_page}.get(page, dashboard_page)()

@@ -51,69 +51,48 @@ def add_cases(df):
     return df
 
 
-def build_tables(data):
-    p, m = add_cases(data["producers"]), add_cases(data["managers"])
-    p["dsf_prod_mtd"] = (p["mtd_new_business"] > 0).astype(int)
-    p["dsf_prod_ytd"] = (p["ytd_new_business"] > 0).astype(int)
+CATEGORIES = ["Manager", "DSF"]
 
-    def summary(keys):
-        """Business from the official Manager report (its rows add up to the report's branch and
-        region totals). Producers and cases from both reports: Manager report + DSF (Consultant)."""
-        dsf = p.groupby(keys, dropna=False).agg(
-            headcount=("agent_code", "count"), dsf_prod_mtd=("dsf_prod_mtd", "sum"),
-            dsf_prod_ytd=("dsf_prod_ytd", "sum"), dsf_cases_mtd=("mtd_cases", "sum"),
-            dsf_cases_ytd=("ytd_cases", "sum")).reset_index()
-        mgr = m.groupby(keys, dropna=False).agg(
-            mgr_prod_mtd=("producers", "sum"), mgr_cases_mtd=("mtd_cases", "sum"),
-            mgr_cases_ytd=("ytd_cases", "sum"), **{c: (c, "sum") for c in METRIC_SRC}).reset_index()
-        out = dsf.merge(mgr, on=keys, how="outer")
-        num = [c for c in out.columns if c not in keys]
-        out[num] = out[num].fillna(0)
-        out["tot_prod_mtd"] = out["mgr_prod_mtd"] + out["dsf_prod_mtd"]
-        out["tot_cases_mtd"] = out["mgr_cases_mtd"] + out["dsf_cases_mtd"]
-        out["tot_cases_ytd"] = out["mgr_cases_ytd"] + out["dsf_cases_ytd"]
-        return out[keys + SUMMARY_COUNTS + METRIC_SRC]
+
+def build_tables(data, category="Manager"):
+    """Manager category: everything from the Manager reports (010307 + Product Wise - Manager).
+    DSF category: everything from the Consultant (Direct Sales Force) reports."""
+    p, m = add_cases(data["producers"]), add_cases(data["managers"])
+    p["prod_mtd"] = (p["mtd_new_business"] > 0).astype(int)
+    p["prod_ytd"] = (p["ytd_new_business"] > 0).astype(int)
+    nice = {"region": "Region", "branch": "Branch", "agent_code": "Agent Code",
+            "agent_name": "Name", "designation": "Designation", "manager_name": "Reports To",
+            "strength": "Strength", "producers": "MTD Producers", "count": "Managers",
+            "headcount": "DSF Headcount", "prod_mtd": "MTD Producers", "prod_ytd": "YTD Producers",
+            "mtd_cases": "MTD Cases", "ytd_cases": "YTD Cases", **RENAME}
+
+    if category == "Manager":
+        def summary(keys):
+            return m.groupby(keys, dropna=False).agg(
+                count=("agent_code", "count"), producers=("producers", "sum"),
+                mtd_cases=("mtd_cases", "sum"), ytd_cases=("ytd_cases", "sum"),
+                **{c: (c, "sum") for c in METRIC_SRC}).reset_index()
+        mcols = ["region", "branch", "agent_code", "agent_name", "designation", "manager_name",
+                 "strength", "producers", "mtd_cases", "ytd_cases"] + METRIC_SRC
+        detail = {"Manager Wise": _sort_region(m[mcols], "branch", "agent_name")}
+    else:
+        def summary(keys):
+            return p.groupby(keys, dropna=False).agg(
+                headcount=("agent_code", "count"), prod_mtd=("prod_mtd", "sum"),
+                prod_ytd=("prod_ytd", "sum"), mtd_cases=("mtd_cases", "sum"),
+                ytd_cases=("ytd_cases", "sum"), **{c: (c, "sum") for c in METRIC_SRC}).reset_index()
+        pcols = ["region", "branch", "agent_code", "agent_name", "designation", "manager_name",
+                 "Regional Head", "mtd_cases", "ytd_cases"] + METRIC_SRC
+        tcols = ["agent_name", "branch", "region", "manager_name", "mtd_cases", "mtd_new_business",
+                 "ytd_new_business"]
+        top = p.sort_values(["mtd_new_business", "ytd_new_business"], ascending=False).head(10)
+        detail = {"Producer Wise": _sort_region(p[pcols], "branch", "manager_name", "agent_name"),
+                  "Top 10 Producers": top[tcols]}
 
     region = _with_total(_sort_region(summary(["region"])), "region")
     branch = _with_total(_sort_region(summary(["region", "branch"]), "branch"), "region")
-
-    mcols = ["region", "branch", "agent_code", "agent_name", "designation", "manager_name",
-             "strength", "producers", "mtd_cases", "ytd_cases"] + METRIC_SRC
-    manager = _sort_region(m[mcols], "branch", "agent_name")
-
-    pcols = ["region", "branch", "agent_code", "agent_name", "designation", "manager_name",
-             "Regional Head", "mtd_cases", "ytd_cases"] + METRIC_SRC
-    producer = _sort_region(p[pcols], "branch", "manager_name", "agent_name")
-
-    tcols = ["agent_name", "branch", "region", "manager_name", "mtd_cases", "mtd_new_business",
-             "ytd_new_business"]
-    top = p.sort_values(["mtd_new_business", "ytd_new_business"], ascending=False).head(10)[tcols]
-
-    nice = {"region": "Region", "branch": "Branch", "agent_code": "Agent Code",
-            "agent_name": "Name", "designation": "Designation", "manager_name": "Reports To",
-            "strength": "Strength", "producers": "Producers (MTD)",
-            "mtd_cases": "MTD Cases", "ytd_cases": "YTD Cases", **COUNT_NAMES, **RENAME}
-    return {
-        "Region Summary": region.rename(columns=nice),
-        "Branch Wise": branch.rename(columns=nice),
-        "Manager Wise": manager.rename(columns=nice),
-        "Producer Wise": producer.rename(columns=nice),
-        "Top 10 Producers": top.rename(columns=nice),
-    }
-
-
-SUMMARY_COUNTS = ["headcount", "mgr_prod_mtd", "dsf_prod_mtd", "tot_prod_mtd", "dsf_prod_ytd",
-                  "mgr_cases_mtd", "dsf_cases_mtd", "tot_cases_mtd",
-                  "mgr_cases_ytd", "dsf_cases_ytd", "tot_cases_ytd"]
-COUNT_NAMES = {
-    "headcount": "DSF Headcount",
-    "mgr_prod_mtd": "MTD Producers (Manager)", "dsf_prod_mtd": "MTD Producers (DSF)",
-    "tot_prod_mtd": "MTD Producers Total", "dsf_prod_ytd": "YTD Producers (DSF)",
-    "mgr_cases_mtd": "MTD Cases (Manager)", "dsf_cases_mtd": "MTD Cases (DSF)",
-    "tot_cases_mtd": "MTD Cases Total",
-    "mgr_cases_ytd": "YTD Cases (Manager)", "dsf_cases_ytd": "YTD Cases (DSF)",
-    "tot_cases_ytd": "YTD Cases Total",
-}
+    out = {"Region Summary": region, "Branch Wise": branch, **detail}
+    return {k: v.rename(columns=nice) for k, v in out.items()}
 
 
 # ------------------------------------------------------------------ Excel
@@ -152,7 +131,7 @@ def to_excel(tables, as_on, path, subtitles=None):
             # bold total row
             first = df.columns[0]
             for r in range(4, len(df) + 4):
-                if str(ws.cell(r, 1).value) == "Grand Total":
+                if any(str(ws.cell(r, i).value).endswith("Total") for i in (1, 2)):
                     for i in range(1, len(df.columns) + 1):
                         ws.cell(r, i).font = Font(bold=True)
                         ws.cell(r, i).fill = TOTAL_FILL
@@ -183,21 +162,20 @@ def _pct(v):
 
 
 NOTE = ("Business = New Business (Investment) from the MBS Business Retention reports. "
-        "Producers = Producer column of the Manager report + DSF consultants with business in the period. "
-        "Cases = MBT + LKP cases from the Product Wise reports (Manager + DSF). "
-        "Region, branch and manager figures are from the official Manager report (010307); "
-        "producer figures from the Consultant report (010308). Reporting line from Agency Structure reports.")
+        "Manager category: Manager reports; DSF category: Consultant (DSF) reports. "
+        "Producers = Producer column of the Manager report / DSF consultants with business in the period. "
+        "Cases = MBT + LKP cases from the Product Wise reports. "
+        "Reporting line from Agency Structure reports.")
 
 
 # The PDF page is narrower than Excel, so each view shows the key columns.
 PDF_COLUMNS = {
-    "Region Summary": ["Region", "MTD Producers (Manager)", "MTD Producers (DSF)", "MTD Producers Total",
-                       "MTD Cases Total", "YTD Cases Total", "MTD Business", "MTD Withdrawal",
+    "Region Summary": ["Region", "Managers", "DSF Headcount", "MTD Producers", "YTD Producers",
+                       "MTD Cases", "YTD Cases", "MTD Business", "MTD Withdrawal",
                        "YTD Business", "YTD Withdrawal", "YTD Inc/(Dec)", "Avg AUM Monthly"],
-    "Branch Wise": ["Region", "Branch", "MTD Producers Total", "MTD Cases Total", "YTD Cases Total",
-                    "MTD Business", "YTD Business", "YTD Withdrawal", "YTD Inc/(Dec)",
-                    "Avg AUM Monthly"],
-    "Manager Wise": ["Branch", "Name", "Designation", "Strength", "Producers (MTD)", "MTD Cases",
+    "Branch Wise": ["Region", "Branch", "Managers", "DSF Headcount", "MTD Producers", "MTD Cases",
+                    "YTD Cases", "MTD Business", "YTD Business", "YTD Withdrawal", "Avg AUM Monthly"],
+    "Manager Wise": ["Branch", "Name", "Designation", "Strength", "MTD Producers", "MTD Cases",
                      "YTD Cases", "MTD Business", "YTD Business", "YTD Inc/(Dec)", "Avg AUM Monthly"],
     "Producer Wise": ["Branch", "Name", "Designation", "Reports To", "MTD Cases", "YTD Cases",
                       "MTD Business", "YTD Business", "YTD Withdrawal", "Avg AUM Monthly"],
@@ -246,7 +224,7 @@ def to_pdf(tables, as_on, path, title="Sales Performance Report", columns=None, 
         for i in text_cols:
             st.append(("ALIGN", (i, 1), (i, -1), "LEFT"))
         for r, row in enumerate(df.itertuples(index=False), 1):
-            if str(row[0]) == "Grand Total":
+            if any(str(v).endswith("Total") for v in row[:2]):
                 st += [("BACKGROUND", (0, r), (-1, r), colors.HexColor("#DDEBF7")),
                        ("FONTNAME", (0, r), (-1, r), "Helvetica-Bold")]
         t.setStyle(TableStyle(st))
