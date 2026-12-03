@@ -1,4 +1,6 @@
 """Join the three reports on Agent Code and build the reporting line from the Agency report."""
+import re
+
 import pandas as pd
 import parsers as P
 
@@ -84,6 +86,21 @@ def build(paths):
 
     producers = attach(d[("retention", "consultant")], d[("product", "consultant")])
     managers = attach(d[("retention", "manager")], d[("product", "manager")])
+    # Region and branch totals come from the Manager report, so keep each manager under the
+    # region and branch the Manager report prints them in (it matches the report's own totals).
+    canon = {P.norm_branch(b, strip_code=False): b for b in ag["branch"].dropna().unique()}
+    canon.update({P.norm_branch(b): b for b in ag["branch"].dropna().unique() if P.norm_branch(b) not in canon})
+
+    def official_branch(name):
+        if not isinstance(name, str) or not name:
+            return None
+        return (canon.get(P.norm_branch(name, strip_code=False)) or canon.get(P.norm_branch(name))
+                or name.strip().title())
+
+    if len(managers):
+        rb = managers["report_branch"].map(official_branch)
+        managers["branch"] = rb.fillna(managers["branch"])
+        managers["region"] = managers["report_region"].fillna(managers["region"])
     as_on = next((df["as_on"].dropna().iloc[0] for k, df in d.items()
                   if k != "agency" and len(df) and "as_on" in df), None)
     return {"as_on": as_on, "hierarchy": hier, "producers": producers, "managers": managers}

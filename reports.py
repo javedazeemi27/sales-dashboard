@@ -55,11 +55,20 @@ def build_tables(data):
             **{c: (c, "sum") for c in METRIC_SRC}).reset_index()
         return g
 
-    region = _sort_region(agg(p, ["region"]))
-    region = _with_total(region, "region")
+    def summary(keys):
+        """Producer counts from the Consultant report; business figures from the official
+        Manager report (its rows add up to the report's branch and region totals)."""
+        cnt = p.groupby(keys, dropna=False).agg(
+            producers=("agent_code", "count"), active_mtd=("active_mtd", "sum"),
+            active=("active", "sum")).reset_index()
+        biz = m.groupby(keys, dropna=False)[METRIC_SRC].sum().reset_index()
+        out = cnt.merge(biz, on=keys, how="outer")
+        out[["producers", "active_mtd", "active"] + METRIC_SRC] = \
+            out[["producers", "active_mtd", "active"] + METRIC_SRC].fillna(0)
+        return out
 
-    branch = _sort_region(agg(p, ["region", "branch"]), "branch")
-    branch = _with_total(branch, "region")
+    region = _with_total(_sort_region(summary(["region"])), "region")
+    branch = _with_total(_sort_region(summary(["region", "branch"]), "branch"), "region")
 
     mcols = ["region", "branch", "agent_code", "agent_name", "designation", "manager_name",
              "strength"] + METRIC_SRC
@@ -146,8 +155,8 @@ def _pct(v):
 
 
 NOTE = ("Business = New Business (Investment) from the MBS Business Retention reports. "
-        "Manager figures are as reported in the official Manager reports. Region and branch totals "
-        "are the sum of producers. Reporting line from Agency Structure reports.")
+        "Region, branch and manager figures are from the official Manager report (010307); "
+        "producer figures from the Consultant report (010308). Reporting line from Agency Structure reports.")
 
 
 # The PDF page is narrower than Excel, so each view shows the key columns.

@@ -34,9 +34,11 @@ def pdf_text(path):
                           capture_output=True, text=True, check=True).stdout
 
 
-def norm_branch(name):
+def norm_branch(name, strip_code=True):
     """'KHI19-Buraq Branch, Karachi' / 'BURAQ BRANCH, KARACHI' -> 'buraq branch karachi'"""
-    name = re.sub(r"^[A-Z]+\d*-", "", name.strip())
+    name = name.strip()
+    if strip_code:
+        name = re.sub(r"^[A-Z]+\d*-", "", name)
     return re.sub(r"[^a-z0-9]+", " ", name.lower()).strip()
 
 

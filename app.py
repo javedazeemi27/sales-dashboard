@@ -192,25 +192,26 @@ def dashboard_page():
         st.warning("No data for this selection.")
         return
 
+    fm = fd["managers"]  # official Manager report: business totals
     k = st.columns(6)
     k[0].metric("Producers", f"{len(fp):,}", f"{int((fp.mtd_new_business > 0).sum())} active MTD", delta_color="off")
-    k[1].metric("MTD Business", money(fp.mtd_new_business.sum()))
-    k[2].metric("YTD Business", money(fp.ytd_new_business.sum()))
-    k[3].metric("YTD Withdrawal", money(fp.ytd_withdrawal.sum()))
-    k[4].metric("YTD Inc/(Dec)", money(fp.ytd_increase.sum()))
-    k[5].metric("Avg AUM Monthly", money(fp.avg_aum_monthly.sum()))
+    k[1].metric("MTD Business", money(fm.mtd_new_business.sum()))
+    k[2].metric("YTD Business", money(fm.ytd_new_business.sum()))
+    k[3].metric("YTD Withdrawal", money(fm.ytd_withdrawal.sum()))
+    k[4].metric("YTD Inc/(Dec)", money(fm.ytd_increase.sum()))
+    k[5].metric("Avg AUM Monthly", money(fm.avg_aum_monthly.sum()))
 
     tables = R.build_tables(fd)
     c1, c2 = st.columns(2)
     group = "branch" if region != "All" or branch != "All" else "region"
-    g = fp.groupby(group)[["ytd_new_business", "ytd_withdrawal"]].sum().reset_index()
+    g = fm.groupby(group)[["ytd_new_business", "ytd_withdrawal"]].sum().reset_index()
     g = g.melt(group, var_name="Measure", value_name="Amount")
-    g["Measure"] = g["Measure"].map({"ytd_new_business": "YTD New Business", "ytd_withdrawal": "YTD Withdrawal"})
+    g["Measure"] = g["Measure"].map({"ytd_new_business": "YTD Business", "ytd_withdrawal": "YTD Withdrawal"})
     c1.plotly_chart(px.bar(g, x=group, y="Amount", color="Measure", barmode="group",
                            title=f"YTD business by {group}", labels={group: ""}),
                     width="stretch")
     prod = pd.DataFrame({"Product": P.PRODUCTS,
-                         "Contribution": [fp[f"ytd_{x.lower()}_contribution"].sum() for x in P.PRODUCTS]})
+                         "Contribution": [fm[f"ytd_{x.lower()}_contribution"].sum() for x in P.PRODUCTS]})
     c2.plotly_chart(px.bar(prod, x="Product", y="Contribution", title="YTD contribution by product"),
                     width="stretch")
 

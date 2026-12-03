@@ -1,6 +1,7 @@
 """Extra analyses built on the combined data.
 
 Business = New Business (Investment) from the Retention reports (MTD and YTD columns).
+Region / branch / manager totals use the official Manager report; producer rows use the Consultant report.
 `history` is a dict {as_on string: combined data} with one entry per uploaded report date.
 """
 import pandas as pd
@@ -57,8 +58,11 @@ def daily_comparison(cur, prev):
     m = diff(cur["managers"], prev["managers"], None)
 
     def agg(keys):
-        g = p.groupby(keys).agg(prev=("prev", "sum"), mtd=(BIZ_MTD, "sum"), day=("day", "sum"),
-                                writers=("day", lambda s: int((s > 0).sum()))).reset_index()
+        # business from the official Manager report, count of producers from the Consultant report
+        g = m.groupby(keys).agg(prev=("prev", "sum"), mtd=(BIZ_MTD, "sum"),
+                                day=("day", "sum")).reset_index()
+        w = p.groupby(keys)["day"].apply(lambda s: int((s > 0).sum())).rename("writers").reset_index()
+        g = g.merge(w, on=keys, how="outer").fillna({"prev": 0, "mtd": 0, "day": 0, "writers": 0})
         g = g.rename(columns={"region": "Region", "branch": "Branch", "prev": lbl_p,
                               "mtd": lbl_c, "day": "Business Today",
                               "writers": "Producers with Business Today"})
@@ -93,7 +97,7 @@ def month_on_month(history, region_filter=None):
     months = sorted(last)
     frames = []
     for k in months:
-        p = history[last[k]]["producers"]
+        p = history[last[k]]["managers"]
         if region_filter:
             p = region_filter(p)
         g = p.groupby(["region", "branch"])[BIZ_MTD].sum().rename(k.strftime("%b-%Y"))
@@ -131,7 +135,7 @@ def same_date_last_month(history, as_on, region_filter=None):
     if not cands:
         return None
     ref = max(cands, key=as_date)
-    a, b = history[as_on]["producers"], history[ref]["producers"]
+    a, b = history[as_on]["managers"], history[ref]["managers"]
     if region_filter:
         a, b = region_filter(a), region_filter(b)
     ga = a.groupby("region")[BIZ_MTD].sum().rename(f"MTD {as_on}")
