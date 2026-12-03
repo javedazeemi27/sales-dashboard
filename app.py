@@ -179,7 +179,8 @@ def dashboard_page():
         st.info("No reports uploaded yet. Go to **Upload** first.")
         return
     top = st.columns([1, 1, 1, 1, 1])
-    as_on = top[0].selectbox("Report date", dates)
+    as_on = dates[0]  # always the newest uploaded report; older ones are only used for comparison
+    top[0].text_input("Report date (latest upload)", as_on, disabled=True)
     category = top[1].selectbox("Category", R.CATEGORIES,
                                 help="Manager = Manager reports, DSF = Direct Sales Force (Consultant) reports")
     data = load(as_on, stamp(as_on))
@@ -281,7 +282,8 @@ def analysis_page():
         return
     st.header("Analysis")
     top = st.columns(5)
-    as_on = top[0].selectbox("Report date", dates)
+    as_on = dates[0]  # always the newest uploaded report; older ones are only used for comparison
+    top[0].text_input("Report date (latest upload)", as_on, disabled=True)
     category = top[4].selectbox("Category (daily / monthly)", R.CATEGORIES,
                                 help="Manager = Manager reports, DSF = Consultant reports")
     src = "managers" if category == "Manager" else "producers"
@@ -410,7 +412,8 @@ def strength_page():
         return
     st.header("Manager Strength (Region / Branch / Manager wise)")
     top = st.columns(4)
-    as_on = top[0].selectbox("Report date", dates)
+    as_on = dates[0]  # always the newest uploaded report; older ones are only used for comparison
+    top[0].text_input("Report date (latest upload)", as_on, disabled=True)
     history = {d: load(d, stamp(d)) for d in dates}
     data = history[as_on]
     hier = data["hierarchy"]
