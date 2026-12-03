@@ -19,7 +19,11 @@ APP_PASSWORD=yourpassword streamlit run app.py
 - `parsers.py` reads each PDF report
 - `combine.py` joins them by Agent Code and builds the reporting line from the Agency report
 - `reports.py` builds the Region / Branch / Manager / Producer tables and writes Excel and PDF
-- `app.py` the web app (login, upload, dashboard, downloads)
+- `analysis.py` daily comparison, month on month, manager ranking, inactive producers, new joiners
+- `app.py` the web app (login, upload, dashboard, analysis, downloads)
 - `make_report.py` command line: `python3 make_report.py <folder with PDFs>`
+
+Business = New Business (Investment), MTD and YTD, from the Retention reports.
+Upload each day's reports (several days at once is fine); each file is saved under its own "As On" date, which the daily and monthly comparisons use.
 
 Manager figures are taken as-is from the official Manager reports. Region and branch totals are the sum of producers.

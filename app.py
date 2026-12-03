@@ -13,6 +13,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
+import analysis as A
 import combine as C
 import parsers as P
 import reports as R
@@ -63,13 +64,17 @@ def report_dates():
 @st.cache_data(show_spinner="Reading reports...")
 def load(as_on, stamp):
     paths = sorted(str(p) for p in (UPLOADS / as_on).glob("*.pdf"))
-    if not any("agency" in Path(p).name.lower() for p in paths):
-        paths += sorted(str(p) for p in AGENCY_DIR.glob("*.pdf"))
-    return C.build(paths)
+    agency = sorted(str(p) for p in AGENCY_DIR.glob("*.pdf"))
+    if agency:  # always use the latest Agency reports for the reporting line
+        paths = [p for p in paths if not Path(p).name.lower().startswith("agency")] + agency
+    data = C.build(paths)
+    data["as_on"] = as_on
+    return data
 
 
 def stamp(as_on):
-    return max((p.stat().st_mtime for p in (UPLOADS / as_on).glob("*.pdf")), default=0)
+    files = list((UPLOADS / as_on).glob("*.pdf")) + list(AGENCY_DIR.glob("*.pdf"))
+    return max((p.stat().st_mtime for p in files), default=0)
 
 
 # ------------------------------------------------------------------ upload page
@@ -93,7 +98,7 @@ def upload_page():
     if not st.button("Process reports", type="primary"):
         return
     tmp = Path(tempfile.mkdtemp())
-    saved, errors, as_on = [], [], None
+    saved, errors = [], []
     for kind, fs in files.items():
         for f in fs or []:
             path = tmp / f.name
@@ -107,8 +112,11 @@ def upload_page():
                 if df.empty:
                     errors.append(f"**{f.name}**: no rows found.")
                     continue
-                as_on = as_on or (df["as_on"].iloc[0] if "as_on" in df else None)
-                saved.append((kind, level, path, len(df)))
+                as_on = df["as_on"].iloc[0] if "as_on" in df else None
+                if kind != "agency" and not as_on:
+                    errors.append(f"**{f.name}**: report date (As On) not found.")
+                    continue
+                saved.append((kind, level, path, len(df), as_on))
             except Exception as e:  # noqa: BLE001 - show any parsing problem to the user
                 errors.append(f"**{f.name}**: could not read ({e}).")
     for e in errors:
@@ -116,22 +124,28 @@ def upload_page():
     if not saved:
         st.warning("Nothing was saved.")
         return
-    if as_on is None:
-        st.error("Upload at least one Retention or Product report so the report date is known.")
-        return
-    day = UPLOADS / as_on
-    day.mkdir(exist_ok=True)
     if any(k == "agency" for k, *_ in saved):
         for old in AGENCY_DIR.glob("*.pdf"):
             old.unlink()
-    for kind, level, path, n in saved:
-        name = f"{kind}_{level or ''}_{path.name}".replace("__", "_")
-        shutil.copy(path, day / name)
+    days = set()
+    for kind, level, path, n, as_on in saved:
         if kind == "agency":
             shutil.copy(path, AGENCY_DIR / path.name)
-        st.success(f"{path.name}: {kind} {level or ''} report, {n} rows")
+            st.success(f"{path.name}: Agency report, {n} agents")
+            continue
+        day = UPLOADS / as_on
+        day.mkdir(exist_ok=True)
+        prefix = f"{kind}_{level}_"
+        for old in day.glob(prefix + "*.pdf"):  # a re-upload replaces that day's report
+            old.unlink()
+        shutil.copy(path, day / (prefix + path.name))
+        days.add(as_on)
+        st.success(f"{path.name}: {kind} {level} report for {as_on}, {n} rows")
     st.cache_data.clear()
-    st.info(f"Saved for **{as_on}**. Open the Dashboard to see it.")
+    if days:
+        st.info("Saved for **" + ", ".join(sorted(days, key=A.as_date)) + "**. Open the Dashboard to see it.")
+    else:
+        st.info("Agency reports saved. They will be used for every report date.")
 
 
 # ------------------------------------------------------------------ dashboard
@@ -179,9 +193,9 @@ def dashboard_page():
         return
 
     k = st.columns(6)
-    k[0].metric("Producers", f"{len(fp):,}", f"{int((fp.ytd_new_business > 0).sum())} active YTD", delta_color="off")
-    k[1].metric("MTD New Business", money(fp.mtd_new_business.sum()))
-    k[2].metric("YTD New Business", money(fp.ytd_new_business.sum()))
+    k[0].metric("Producers", f"{len(fp):,}", f"{int((fp.mtd_new_business > 0).sum())} active MTD", delta_color="off")
+    k[1].metric("MTD Business", money(fp.mtd_new_business.sum()))
+    k[2].metric("YTD Business", money(fp.ytd_new_business.sum()))
     k[3].metric("YTD Withdrawal", money(fp.ytd_withdrawal.sum()))
     k[4].metric("YTD Inc/(Dec)", money(fp.ytd_increase.sum()))
     k[5].metric("Avg AUM Monthly", money(fp.avg_aum_monthly.sum()))
@@ -194,11 +208,11 @@ def dashboard_page():
     g["Measure"] = g["Measure"].map({"ytd_new_business": "YTD New Business", "ytd_withdrawal": "YTD Withdrawal"})
     c1.plotly_chart(px.bar(g, x=group, y="Amount", color="Measure", barmode="group",
                            title=f"YTD business by {group}", labels={group: ""}),
-                    use_container_width=True)
+                    width="stretch")
     prod = pd.DataFrame({"Product": P.PRODUCTS,
                          "Contribution": [fp[f"ytd_{x.lower()}_contribution"].sum() for x in P.PRODUCTS]})
     c2.plotly_chart(px.bar(prod, x="Product", y="Contribution", title="YTD contribution by product"),
-                    use_container_width=True)
+                    width="stretch")
 
     # downloads
     label = "_".join(x.replace(" ", "") for x in (region, branch, manager) if x != "All") or "All"
@@ -206,24 +220,142 @@ def dashboard_page():
     tmp = Path(tempfile.mkdtemp())
     d1, d2, _ = st.columns([1, 1, 4])
     xlsx = R.to_excel(tables, as_on, str(tmp / f"{base}.xlsx"))
-    d1.download_button("⬇️ Download Excel", Path(xlsx).read_bytes(), f"{base}.xlsx", use_container_width=True)
+    d1.download_button("⬇️ Download Excel", Path(xlsx).read_bytes(), f"{base}.xlsx", width="stretch")
     pdf = R.to_pdf(tables, as_on, str(tmp / f"{base}.pdf"))
-    d2.download_button("⬇️ Download PDF", Path(pdf).read_bytes(), f"{base}.pdf", use_container_width=True)
+    d2.download_button("⬇️ Download PDF", Path(pdf).read_bytes(), f"{base}.pdf", width="stretch")
 
     for tab, (name, df) in zip(st.tabs(list(tables)), tables.items()):
         with tab:
             num = {c: st.column_config.NumberColumn(format="%,.0f") for c in df.columns
                    if pd.api.types.is_numeric_dtype(df[c])}
-            st.dataframe(df, hide_index=True, use_container_width=True, column_config=num, height=480)
+            st.dataframe(df, hide_index=True, width="stretch", column_config=num, height=480)
+
+
+
+# ------------------------------------------------------------------ analysis
+def show_table(df):
+    if df is None or len(df) == 0:
+        st.info("No rows for this selection.")
+        return
+    cfg = {}
+    for c in df.columns:
+        if pd.api.types.is_numeric_dtype(df[c]):
+            fmt = "%.1f%%" if str(c).endswith("%") else ("%d" if "Rank" in str(c) else "%,.0f")
+            cfg[c] = st.column_config.NumberColumn(format=fmt)
+    st.dataframe(df, hide_index=True, width="stretch", column_config=cfg,
+                 height=min(560, 38 + 35 * len(df)))
+
+
+def analysis_page():
+    dates = report_dates()
+    if not dates:
+        st.info("No reports uploaded yet. Go to **Upload** first.")
+        return
+    st.header("Analysis")
+    top = st.columns(4)
+    as_on = top[0].selectbox("Report date", dates)
+    history = {d: load(d, stamp(d)) for d in dates}
+    data = history[as_on]
+    p = data["producers"]
+    regions = ["All"] + [r for r in P.REGIONS if r in set(p["region"])]
+    region = top[1].selectbox("Region", regions)
+    pr = p if region == "All" else p[p["region"] == region]
+    branch = top[2].selectbox("Branch", ["All"] + sorted(pr["branch"].dropna().unique()))
+
+    def filt(df):
+        if region != "All":
+            df = df[df["region"] == region]
+        if branch != "All":
+            df = df[df["branch"] == branch]
+        return df
+
+    fh = {d: {**v, "producers": filt(v["producers"]), "managers": filt(v["managers"])}
+          for d, v in history.items()}
+    cur = fh[as_on]
+    tables, notes = {}, []
+    tabs = st.tabs(["Today vs Previous Day", "Month on Month", "Manager Ranking",
+                    "Inactive Producers", "New Joiners"])
+
+    with tabs[0]:
+        prev = A.previous_date(fh, as_on)
+        if prev is None:
+            st.info("Upload the previous day's Retention reports too, to compare day by day.")
+        else:
+            daily, note = A.daily_comparison(cur, fh[prev])
+            st.caption(f"Comparing **{as_on}** with **{prev}**. {note}")
+            fp = daily["Daily - Region"]
+            c = st.columns(3)
+            c[0].metric("Business Today (all selected)", money(fp["Business Today"].iloc[-1]))
+            c[1].metric("Producers with business today", int(fp["Producers with Business Today"].iloc[-1]))
+            c[2].metric(f"MTD {as_on}", money(fp.iloc[-1, 2]))
+            for name, df in daily.items():
+                st.subheader(name.replace("Daily - ", ""))
+                show_table(df)
+            tables.update(daily)
+            notes.append(f"Daily comparison: {as_on} vs {prev}. {note}")
+
+    with tabs[1]:
+        mom, note = A.month_on_month(fh)
+        st.caption(note)
+        same = A.same_date_last_month(fh, as_on)
+        if same is not None:
+            st.subheader("MTD vs same date last month")
+            show_table(same)
+            tables["MoM - Same Date Last Month"] = same
+        for name, df in mom.items():
+            st.subheader(name.replace("MoM - ", "Month on month - "))
+            show_table(df)
+        tables.update(mom)
+        notes.append(note)
+
+    with tabs[2]:
+        basis = st.radio("Rank by", ["MTD", "YTD"], horizontal=True)
+        rank = A.manager_ranking(cur, basis)
+        st.caption(f"Managers ranked by {basis} Business (official Manager report figures).")
+        show_table(rank)
+        tables[f"Manager Ranking ({basis})"] = rank
+
+    with tabs[3]:
+        ina = A.inactive_producers(cur)
+        st.caption("Producers with no New Business (Investment) this month.")
+        show_table(ina["Inactive - Summary"])
+        status = st.multiselect("Show", ["No business this month", "No business this year"],
+                                default=["No business this month", "No business this year"])
+        lst = ina["Inactive - List"]
+        show_table(lst[lst["Status"].isin(status)])
+        tables.update(ina)
+
+    with tabs[4]:
+        days = st.select_slider("Joined in the last", [30, 60, 90, 180, 365], value=90,
+                                format_func=lambda d: f"{d} days")
+        nj = A.new_joiners(cur, days)
+        show_table(nj["New Joiners - Summary"])
+        show_table(nj["New Joiners - List"])
+        tables.update(nj)
+        notes.append(f"New joiners: joined in the {days} days up to {as_on}.")
+
+    label = "_".join(x.replace(" ", "") for x in (region, branch) if x != "All") or "All"
+    base = f"Sales_Analysis_{as_on}_{label}"
+    tmp = Path(tempfile.mkdtemp())
+    note = " ".join([R.NOTE] + notes)
+    with top[3]:
+        st.write("")
+        xlsx = R.to_excel(tables, as_on, str(tmp / f"{base}.xlsx"))
+        st.download_button("⬇️ Analysis Excel", Path(xlsx).read_bytes(), f"{base}.xlsx",
+                           width="stretch")
+        pdf = R.to_pdf(tables, as_on, str(tmp / f"{base}.pdf"), title="Sales Analysis",
+                       columns={}, group=set(), note=note)
+        st.download_button("⬇️ Analysis PDF", Path(pdf).read_bytes(), f"{base}.pdf",
+                           width="stretch")
 
 
 # ------------------------------------------------------------------ layout
 with st.sidebar:
     st.title("📊 Sales Dashboard")
-    page = st.radio("Go to", ["Dashboard", "Upload"], label_visibility="collapsed")
+    page = st.radio("Go to", ["Dashboard", "Analysis", "Upload"], label_visibility="collapsed")
     st.caption("Regions: Karachi 1, 2, 3 and Hyderabad")
     if st.button("Log out"):
         st.session_state.clear()
         st.rerun()
 
-upload_page() if page == "Upload" else dashboard_page()
+{"Upload": upload_page, "Analysis": analysis_page}.get(page, dashboard_page)()

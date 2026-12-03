@@ -14,10 +14,10 @@ import parsers as P
 
 # Metric columns shown in every view: (source column, display name)
 METRICS = [
-    ("mtd_new_business", "MTD New Business"),
+    ("mtd_new_business", "MTD Business"),
     ("mtd_withdrawal", "MTD Withdrawal"),
     ("mtd_increase", "MTD Inc/(Dec)"),
-    ("ytd_new_business", "YTD New Business"),
+    ("ytd_new_business", "YTD Business"),
     ("ytd_withdrawal", "YTD Withdrawal"),
     ("ytd_increase", "YTD Inc/(Dec)"),
     ("avg_aum_monthly", "Avg AUM Monthly"),
@@ -47,10 +47,11 @@ def _with_total(df, label_col, label="Grand Total"):
 def build_tables(data):
     p, m = data["producers"].copy(), data["managers"].copy()
     p["active"] = (p["ytd_new_business"] > 0).astype(int)
+    p["active_mtd"] = (p["mtd_new_business"] > 0).astype(int)
 
     def agg(df, keys):
         g = df.groupby(keys, dropna=False).agg(
-            producers=("agent_code", "count"), active=("active", "sum"),
+            producers=("agent_code", "count"), active_mtd=("active_mtd", "sum"), active=("active", "sum"),
             **{c: (c, "sum") for c in METRIC_SRC}).reset_index()
         return g
 
@@ -68,12 +69,13 @@ def build_tables(data):
              "Regional Head"] + METRIC_SRC
     producer = _sort_region(p[pcols], "branch", "manager_name", "agent_name")
 
-    top = p.nlargest(10, "ytd_new_business")[["agent_name", "branch", "region", "manager_name",
-                                               "ytd_new_business", "avg_aum_monthly"]]
+    tcols = ["agent_name", "branch", "region", "manager_name", "mtd_new_business", "ytd_new_business"]
+    top = p.sort_values(["mtd_new_business", "ytd_new_business"], ascending=False).head(10)[tcols]
 
     nice = {"region": "Region", "branch": "Branch", "agent_code": "Agent Code",
             "agent_name": "Name", "designation": "Designation", "manager_name": "Reports To",
             "strength": "Strength", "producers": "Producers", "active": "Active (YTD)",
+            "active_mtd": "Active (MTD)",
             **RENAME}
     return {
         "Region Summary": region.rename(columns=nice),
@@ -91,6 +93,7 @@ THIN = Side(style="thin", color="BFBFBF")
 
 
 def to_excel(tables, as_on, path):
+    tables = {k[:31]: v for k, v in tables.items()}  # Excel sheet names max 31 chars
     with pd.ExcelWriter(path, engine="openpyxl") as xw:
         for name, df in tables.items():
             df.to_excel(xw, sheet_name=name, index=False, startrow=2)
@@ -108,7 +111,8 @@ def to_excel(tables, as_on, path):
                     cell = ws.cell(r, i)
                     cell.border = Border(top=THIN, bottom=THIN, left=THIN, right=THIN)
                     if numeric:
-                        cell.number_format = "#,##0;(#,##0);-"
+                        cell.number_format = ('0.0"%";(0.0"%");-' if str(col).endswith("%")
+                                              else "#,##0;(#,##0);-")
             ws.row_dimensions[3].height = 32
             # bold total row
             first = df.columns[0]
@@ -133,40 +137,54 @@ def _fmt(v):
     return "" if v is None else str(v)
 
 
+def _pct(v):
+    return "" if v is None or pd.isna(v) else f"{v:,.1f}%"
+
+
+NOTE = ("Business = New Business (Investment) from the MBS Business Retention reports. "
+        "Manager figures are as reported in the official Manager reports. Region and branch totals "
+        "are the sum of producers. Reporting line from Agency Structure reports.")
+
+
 # The PDF page is narrower than Excel, so each view shows the key columns.
 PDF_COLUMNS = {
-    "Region Summary": ["Region", "Producers", "Active (YTD)", "MTD New Business", "MTD Withdrawal",
-                       "YTD New Business", "YTD Withdrawal", "YTD Inc/(Dec)", "Avg AUM Monthly",
+    "Region Summary": ["Region", "Producers", "Active (MTD)", "Active (YTD)", "MTD Business", "MTD Withdrawal",
+                       "YTD Business", "YTD Withdrawal", "YTD Inc/(Dec)", "Avg AUM Monthly",
                        "YTD MBT Cases", "YTD Regular", "YTD VPS"],
-    "Branch Wise": ["Region", "Branch", "Producers", "Active (YTD)", "MTD New Business",
-                    "YTD New Business", "YTD Withdrawal", "YTD Inc/(Dec)", "Avg AUM Monthly",
+    "Branch Wise": ["Region", "Branch", "Producers", "Active (MTD)", "Active (YTD)", "MTD Business",
+                    "YTD Business", "YTD Withdrawal", "YTD Inc/(Dec)", "Avg AUM Monthly",
                     "YTD MBT Cases"],
-    "Manager Wise": ["Branch", "Name", "Designation", "Reports To", "Strength", "MTD New Business",
-                     "YTD New Business", "YTD Withdrawal", "YTD Inc/(Dec)", "Avg AUM Monthly"],
-    "Producer Wise": ["Branch", "Name", "Designation", "Reports To", "MTD New Business",
-                      "YTD New Business", "YTD Withdrawal", "YTD Inc/(Dec)", "Avg AUM Monthly",
+    "Manager Wise": ["Branch", "Name", "Designation", "Reports To", "Strength", "MTD Business",
+                     "YTD Business", "YTD Withdrawal", "YTD Inc/(Dec)", "Avg AUM Monthly"],
+    "Producer Wise": ["Branch", "Name", "Designation", "Reports To", "MTD Business",
+                      "YTD Business", "YTD Withdrawal", "YTD Inc/(Dec)", "Avg AUM Monthly",
                       "YTD MBT Cases"],
-    "Top 10 Producers": ["Name", "Branch", "Region", "Reports To", "YTD New Business",
-                         "Avg AUM Monthly"],
+    "Top 10 Producers": ["Name", "Branch", "Region", "Reports To", "MTD Business",
+                         "YTD Business"],
 }
 GROUP_BY_REGION = {"Manager Wise", "Producer Wise"}
 
 
-def to_pdf(tables, as_on, path):
+def to_pdf(tables, as_on, path, title="Sales Performance Report", columns=None, group=None,
+           note=None):
+    columns = PDF_COLUMNS if columns is None else columns
+    group = GROUP_BY_REGION if group is None else group
     styles = getSampleStyleSheet()
     cell = styles["BodyText"].clone("cell", fontSize=6.5, leading=8)
     doc = SimpleDocTemplate(path, pagesize=landscape(A4), leftMargin=10 * mm, rightMargin=10 * mm,
                             topMargin=12 * mm, bottomMargin=12 * mm,
-                            title=f"Sales Performance Report {as_on}")
+                            title=f"{title} {as_on}")
     width = landscape(A4)[0] - 20 * mm
-    story = [Paragraph("Pak-Qatar Family Takaful - Sales Performance Report", styles["Title"]),
+    story = [Paragraph(f"Pak-Qatar Family Takaful - {title}", styles["Title"]),
              Paragraph(f"Regions: Karachi 1, Karachi 2, Karachi 3, Hyderabad &nbsp;&nbsp;|&nbsp;&nbsp; As On {as_on}",
                        styles["Normal"]), Spacer(1, 6)]
 
     def table(df, cols):
         df = df[cols]
         head = [Paragraph(f"<b>{c}</b>", cell) for c in cols]
-        body = [[Paragraph(_fmt(v), cell) if isinstance(v, str) else _fmt(v) for v in row]
+        pct = [str(c).endswith("%") for c in cols]
+        body = [[Paragraph(_fmt(v), cell) if isinstance(v, str)
+                 else (_pct(v) if pct[i] else _fmt(v)) for i, v in enumerate(row)]
                 for row in df.itertuples(index=False)]
         text_cols = [i for i, c in enumerate(cols) if not pd.api.types.is_numeric_dtype(df[c])]
         weights = [2.4 if i in text_cols else 1.2 for i in range(len(cols))]
@@ -193,8 +211,11 @@ def to_pdf(tables, as_on, path):
         if i:
             story.append(PageBreak())
         story.append(Paragraph(name, styles["Heading2"]))
-        cols = PDF_COLUMNS[name]
-        if name in GROUP_BY_REGION:
+        cols = [c for c in columns.get(name, list(df.columns)[:12]) if c in df.columns]
+        if df.empty:
+            story.append(Paragraph("No rows.", styles["Normal"]))
+            continue
+        if name in group:
             for region, g in df.groupby("Region", sort=False):
                 story.append(Paragraph(f"{region} ({len(g)})", styles["Heading4"]))
                 g = _with_total(g, "Branch", "Grand Total")
@@ -203,9 +224,7 @@ def to_pdf(tables, as_on, path):
         else:
             story.append(table(df, cols))
     story.append(Spacer(1, 8))
-    story.append(Paragraph("Manager figures are as reported in the official Manager reports. "
-                           "Region and branch totals are the sum of producers. Reporting line from Agency Structure reports.",
-                           styles["Italic"]))
+    story.append(Paragraph(note or NOTE, styles["Italic"]))
 
     def footer(canvas, doc_):
         canvas.setFont("Helvetica", 7)

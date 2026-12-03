@@ -37,12 +37,17 @@ def reporting_line(agency):
                 if lvl and lvl not in line:
                     line[lvl] = info.at[c, "agent_name"]
         rows.append({"agent_code": code, **{k: line.get(k, "") for k in LINE_COLS}})
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows, columns=["agent_code"] + LINE_COLS)
 
 
 def build(paths):
     d = load_folder(paths)
-    ag = d["agency"].drop_duplicates("agent_code")
+    ag = d["agency"]
+    if ag.empty:  # no Agency report yet: no reporting line, but business still shows
+        ag = pd.DataFrame(columns=["agent_code", "agent_name", "designation", "manager_code",
+                                   "manager_name", "joining_date", "last_desig_date",
+                                   "branch_code", "branch", "region_code", "region"])
+    ag = ag.drop_duplicates("agent_code")
     line = reporting_line(ag)
     hier = ag.merge(line, on="agent_code", how="left")
     hier_cols = ["agent_code", "region", "branch_code", "branch", "designation",
@@ -54,12 +59,20 @@ def build(paths):
         base = ret.rename(columns={"region": "report_region", "branch": "report_branch"})
         if len(prod):
             pcols = ["agent_code"] + P.PRODUCT_COLS
-            base = base.merge(prod[pcols], on="agent_code", how="outer") if len(base) else prod[pcols]
+            base = (base.merge(prod[pcols], on="agent_code", how="outer") if len(base)
+                    else prod[pcols].assign(agent_name=None, designation=None,
+                                            report_region=None, report_branch=None, as_on=None))
             # fill identity fields for agents that only appear in the product report
             ident = prod.set_index("agent_code")[["agent_name", "designation", "region", "branch"]]
             for col, src in [("agent_name", "agent_name"), ("designation", "designation"),
                              ("report_region", "region"), ("report_branch", "branch")]:
                 base[col] = base[col].fillna(base["agent_code"].map(ident[src]))
+        for c in P.RET_COLS_MGR + P.PRODUCT_COLS:  # a report type may be missing for a day
+            if c not in base:
+                base[c] = 0.0
+        for c in ("agent_code", "agent_name", "designation", "report_region", "report_branch"):
+            if c not in base:
+                base[c] = pd.Series(dtype=object)
         base = base.merge(hier[hier_cols].rename(columns={"designation": "agency_designation"}),
                           on="agent_code", how="left")
         base["region"] = base["region"].fillna(base["report_region"])
