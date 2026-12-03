@@ -194,12 +194,18 @@ def dashboard_page():
 
     fm = fd["managers"]  # official Manager report: business totals
     k = st.columns(6)
-    k[0].metric("Producers", f"{len(fp):,}", f"{int((fp.mtd_new_business > 0).sum())} active MTD", delta_color="off")
+    k[0].metric("DSF Headcount", f"{len(fp):,}", f"{int((fp.mtd_new_business > 0).sum())} active MTD", delta_color="off")
     k[1].metric("MTD Business", money(fm.mtd_new_business.sum()))
     k[2].metric("YTD Business", money(fm.ytd_new_business.sum()))
     k[3].metric("YTD Withdrawal", money(fm.ytd_withdrawal.sum()))
     k[4].metric("YTD Inc/(Dec)", money(fm.ytd_increase.sum()))
     k[5].metric("Avg AUM Monthly", money(fm.avg_aum_monthly.sum()))
+    fpc, fmc = R.add_cases(fp), R.add_cases(fm)
+    k2 = st.columns(6)
+    k2[0].metric("MTD Producers (Mgr + DSF)",
+                 f"{int(fm.producers.sum() + (fp.mtd_new_business > 0).sum()):,}")
+    k2[1].metric("MTD Cases (MBT + LKP)", f"{fmc.mtd_cases.sum() + fpc.mtd_cases.sum():,.2f}".rstrip("0").rstrip("."))
+    k2[2].metric("YTD Cases (MBT + LKP)", f"{fmc.ytd_cases.sum() + fpc.ytd_cases.sum():,.2f}".rstrip("0").rstrip("."))
 
     tables = R.build_tables(fd)
     c1, c2 = st.columns(2)
@@ -227,8 +233,8 @@ def dashboard_page():
 
     for tab, (name, df) in zip(st.tabs(list(tables)), tables.items()):
         with tab:
-            num = {c: st.column_config.NumberColumn(format="%,.0f") for c in df.columns
-                   if pd.api.types.is_numeric_dtype(df[c])}
+            num = {c: st.column_config.NumberColumn(format="%,.2f" if "Cases" in c else "%,.0f")
+                   for c in df.columns if pd.api.types.is_numeric_dtype(df[c])}
             st.dataframe(df, hide_index=True, width="stretch", column_config=num, height=480)
 
 
@@ -241,7 +247,8 @@ def show_table(df):
     cfg = {}
     for c in df.columns:
         if pd.api.types.is_numeric_dtype(df[c]):
-            fmt = "%.1f%%" if str(c).endswith("%") else ("%d" if "Rank" in str(c) else "%,.0f")
+            fmt = ("%.1f%%" if str(c).endswith("%") else "%d" if "Rank" in str(c)
+                   else "%,.2f" if "Cases" in str(c) else "%,.0f")
             cfg[c] = st.column_config.NumberColumn(format=fmt)
     st.dataframe(df, hide_index=True, width="stretch", column_config=cfg,
                  height=min(560, 38 + 35 * len(df)))
