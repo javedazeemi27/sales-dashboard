@@ -276,63 +276,85 @@ def analysis_page():
     tabs = st.tabs(["Today vs Previous Day", "Month on Month", "Manager Ranking",
                     "Inactive Producers", "New Joiners"])
 
+    subs = {}
+
+    def banner(text):
+        st.info(f"📅 {text}")
+
     with tabs[0]:
-        prev = A.previous_date(fh, as_on)
-        if prev is None:
-            st.info("Upload the previous day's Retention reports too, to compare day by day.")
+        earlier = [d for d in dates if A.as_date(d) < A.as_date(as_on)]
+        if not earlier:
+            banner(f"Current report: **{as_on}**. No earlier report uploaded yet, so there is "
+                   "nothing to compare with. Upload the previous day's Retention reports.")
         else:
+            prev = st.selectbox("Compare with (earlier uploaded report)", earlier, index=0)
             daily, note = A.daily_comparison(cur, fh[prev])
-            st.caption(f"Comparing **{as_on}** with **{prev}**. {note}")
+            dates_txt = f"Comparison: {as_on} (current) vs {prev} (previous)"
+            banner(f"Comparison: **{as_on}** (current) vs **{prev}** (previous). {note}")
             fp = daily["Daily - Region"]
             c = st.columns(3)
-            c[0].metric("Business Today (all selected)", money(fp["Business Today"].iloc[-1]))
-            c[1].metric("Producers with business today", int(fp["Producers with Business Today"].iloc[-1]))
+            c[0].metric(f"Business {prev} → {as_on}", money(fp["Business Today"].iloc[-1]))
+            c[1].metric("Producers with business", int(fp["Producers with Business Today"].iloc[-1]))
             c[2].metric(f"MTD {as_on}", money(fp.iloc[-1, 2]))
             for name, df in daily.items():
-                st.subheader(name.replace("Daily - ", ""))
+                st.subheader(f"{name.replace('Daily - ', '')}  ·  {as_on} vs {prev}")
                 show_table(df)
+                subs[name] = dates_txt
             tables.update(daily)
-            notes.append(f"Daily comparison: {as_on} vs {prev}. {note}")
+            notes.append(f"{dates_txt}. {note}")
 
     with tabs[1]:
-        mom, note = A.month_on_month(fh)
+        mom, note, used = A.month_on_month(fh)
+        banner(f"Months compared: **{used}**")
         st.caption(note)
         same = A.same_date_last_month(fh, as_on)
         if same is not None:
-            st.subheader("MTD vs same date last month")
+            ref = [c[4:] for c in same.columns if c.startswith("MTD ") and c[4:] != as_on][0]
+            txt = f"MTD {as_on} vs MTD {ref} (same date last month)"
+            st.subheader(f"MTD vs same date last month  ·  {as_on} vs {ref}")
             show_table(same)
             tables["MoM - Same Date Last Month"] = same
+            subs["MoM - Same Date Last Month"] = txt
         for name, df in mom.items():
             st.subheader(name.replace("MoM - ", "Month on month - "))
             show_table(df)
+            subs[name] = f"Months compared: {used}"
         tables.update(mom)
-        notes.append(note)
+        notes.append(f"Months compared: {used}. {note}")
 
     with tabs[2]:
         basis = st.radio("Rank by", ["MTD", "YTD"], horizontal=True)
         rank = A.manager_ranking(cur, basis)
-        st.caption(f"Managers ranked by {basis} Business (official Manager report figures).")
+        banner(f"Ranking as on **{as_on}** by {basis} Business (official Manager report figures).")
         show_table(rank)
         tables[f"Manager Ranking ({basis})"] = rank
+        subs[f"Manager Ranking ({basis})"] = f"As on {as_on}, ranked by {basis} Business"
 
     with tabs[3]:
         ina = A.inactive_producers(cur)
-        st.caption("Producers with no New Business (Investment) this month.")
+        banner(f"Producers with no New Business (Investment) as on **{as_on}** "
+               f"(month {A.as_date(as_on).strftime('%b-%Y')}).")
         show_table(ina["Inactive - Summary"])
         status = st.multiselect("Show", ["No business this month", "No business this year"],
                                 default=["No business this month", "No business this year"])
         lst = ina["Inactive - List"]
         show_table(lst[lst["Status"].isin(status)])
         tables.update(ina)
+        for k in ina:
+            subs[k] = f"As on {as_on}"
 
     with tabs[4]:
         days = st.select_slider("Joined in the last", [30, 60, 90, 180, 365], value=90,
                                 format_func=lambda d: f"{d} days")
+        start = (A.as_date(as_on) - pd.Timedelta(days=days)).strftime("%d-%b-%Y").upper()
+        banner(f"New joiners who joined between **{start}** and **{as_on}** ({days} days).")
         nj = A.new_joiners(cur, days)
         show_table(nj["New Joiners - Summary"])
         show_table(nj["New Joiners - List"])
         tables.update(nj)
-        notes.append(f"New joiners: joined in the {days} days up to {as_on}.")
+        for k in nj:
+            subs[k] = f"Joined {start} to {as_on}"
+        notes.append(f"New joiners: joined {start} to {as_on}.")
 
     label = "_".join(x.replace(" ", "") for x in (region, branch) if x != "All") or "All"
     base = f"Sales_Analysis_{as_on}_{label}"
@@ -340,11 +362,11 @@ def analysis_page():
     note = " ".join([R.NOTE] + notes)
     with top[3]:
         st.write("")
-        xlsx = R.to_excel(tables, as_on, str(tmp / f"{base}.xlsx"))
+        xlsx = R.to_excel(tables, as_on, str(tmp / f"{base}.xlsx"), subtitles=subs)
         st.download_button("⬇️ Analysis Excel", Path(xlsx).read_bytes(), f"{base}.xlsx",
                            width="stretch")
         pdf = R.to_pdf(tables, as_on, str(tmp / f"{base}.pdf"), title="Sales Analysis",
-                       columns={}, group=set(), note=note)
+                       columns={}, group=set(), note=note, subtitles=subs)
         st.download_button("⬇️ Analysis PDF", Path(pdf).read_bytes(), f"{base}.pdf",
                            width="stretch")
 

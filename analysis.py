@@ -99,7 +99,7 @@ def month_on_month(history, region_filter=None):
         g = p.groupby(["region", "branch"])[BIZ_MTD].sum().rename(k.strftime("%b-%Y"))
         frames.append(g)
     if not frames:
-        return {}, ""
+        return {}, "", ""
     wide = pd.concat(frames, axis=1).fillna(0).reset_index().rename(
         columns={"region": "Region", "branch": "Branch"})
     mcols = [k.strftime("%b-%Y") for k in months]
@@ -113,12 +113,13 @@ def month_on_month(history, region_filter=None):
         out[name] = df
     partial = [f"{k.strftime('%b-%Y')} (up to {last[k]})" for k in months
                if as_date(last[k]) != as_date(last[k]) + pd.offsets.MonthEnd(0)]
+    used = " | ".join(f"{k.strftime('%b-%Y')}: as on {last[k]}" for k in months)
     note = "Each month uses the MTD Business on the last uploaded date of that month."
     if partial:
         note += " Months not complete yet: " + ", ".join(partial) + "."
     if len(mcols) < 2:
         note += " Upload reports from an earlier month to see growth."
-    return out, note
+    return out, note, used
 
 
 def same_date_last_month(history, as_on, region_filter=None):

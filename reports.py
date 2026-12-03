@@ -92,7 +92,8 @@ TOTAL_FILL = PatternFill("solid", fgColor="DDEBF7")
 THIN = Side(style="thin", color="BFBFBF")
 
 
-def to_excel(tables, as_on, path):
+def to_excel(tables, as_on, path, subtitles=None):
+    subtitles = {k[:31]: v for k, v in (subtitles or {}).items()}
     tables = {k[:31]: v for k, v in tables.items()}  # Excel sheet names max 31 chars
     with pd.ExcelWriter(path, engine="openpyxl") as xw:
         for name, df in tables.items():
@@ -100,6 +101,9 @@ def to_excel(tables, as_on, path):
             ws = xw.sheets[name]
             ws["A1"] = f"Pak-Qatar Family Takaful - {name} (As On {as_on})"
             ws["A1"].font = Font(bold=True, size=13, color="1F4E78")
+            if subtitles.get(name):
+                ws["A2"] = subtitles[name]
+                ws["A2"].font = Font(bold=True, italic=True, color="C00000")
             for i, col in enumerate(df.columns, 1):
                 c = ws.cell(3, i)
                 c.font, c.fill = Font(bold=True, color="FFFFFF"), HEAD_FILL
@@ -166,7 +170,8 @@ GROUP_BY_REGION = {"Manager Wise", "Producer Wise"}
 
 
 def to_pdf(tables, as_on, path, title="Sales Performance Report", columns=None, group=None,
-           note=None):
+           note=None, subtitles=None):
+    subtitles = subtitles or {}
     columns = PDF_COLUMNS if columns is None else columns
     group = GROUP_BY_REGION if group is None else group
     styles = getSampleStyleSheet()
@@ -211,6 +216,9 @@ def to_pdf(tables, as_on, path, title="Sales Performance Report", columns=None, 
         if i:
             story.append(PageBreak())
         story.append(Paragraph(name, styles["Heading2"]))
+        if subtitles.get(name):
+            story.append(Paragraph(f'<font color="#C00000"><b>{subtitles[name]}</b></font>', styles["Normal"]))
+            story.append(Spacer(1, 4))
         cols = [c for c in columns.get(name, list(df.columns)[:12]) if c in df.columns]
         if df.empty:
             story.append(Paragraph("No rows.", styles["Normal"]))
