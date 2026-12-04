@@ -1,0 +1,23 @@
+SALES DASHBOARD - HOW TO INSTALL ON A WINDOWS PC
+================================================
+
+One time setup (about 5 minutes, internet needed)
+1. Copy this whole folder to the PC, for example D:\Sales Dash Board
+2. Double-click "Setup (run once).bat"
+   - If Windows shows "Windows protected your PC", click "More info" then "Run anyway".
+   - Setup installs Python (only if it is not already there), the app libraries
+     and the PDF reader. Nothing else on the PC is changed.
+   - At the end it asks you to choose a login password (type it twice).
+3. A "Sales Dashboard" icon is now on the Desktop.
+
+Daily use
+- Double-click "Sales Dashboard" on the Desktop. The dashboard opens in the browser.
+- Log in with the password, go to "Upload Reports", drop the PDFs and press Process.
+- A small black window stays open (minimised) while the dashboard runs.
+  Closing it stops the dashboard.
+
+Other
+- Change the password: double-click "Change Password.bat".
+- Uploaded reports are kept in the "data" folder inside this folder.
+  Back up that folder if you want to keep the history.
+- To move to another PC: copy the folder (the "data" folder too) and run Setup again there.
