@@ -16,6 +16,7 @@ import streamlit as st
 import analysis as A
 import combine as C
 import strength as S
+import ui
 import parsers as P
 import reports as R
 
@@ -26,6 +27,7 @@ for d in (UPLOADS, AGENCY_DIR):
     d.mkdir(parents=True, exist_ok=True)
 
 st.set_page_config(page_title="Sales Dashboard", page_icon="📊", layout="wide")
+ui.apply()
 
 
 # ------------------------------------------------------------------ login
@@ -40,15 +42,19 @@ def password():
 def login():
     if st.session_state.get("ok"):
         return True
-    st.title("📊 Sales Dashboard")
-    pw = st.text_input("Password", type="password")
-    if st.button("Login"):
-        if password() and hmac.compare_digest(pw.strip(), password()):
-            st.session_state.ok = True
-            st.rerun()
-        st.error("Wrong password")
-    if not password():
-        st.warning("No APP_PASSWORD is set on the server yet.")
+    _, mid, _ = st.columns([1, 1.1, 1])
+    with mid:
+        ui.login_head()
+        with st.form("login", border=True):
+            pw = st.text_input("Password", type="password", placeholder="Enter password")
+            ok = st.form_submit_button("Login", type="primary", width="stretch")
+        if ok:
+            if password() and hmac.compare_digest(pw.strip(), password()):
+                st.session_state.ok = True
+                st.rerun()
+            st.error("Wrong password")
+        if not password():
+            st.warning("No password is set yet. Run Setup again, or set APP_PASSWORD.")
     return False
 
 
@@ -87,16 +93,21 @@ UPLOAD_SLOTS = [
 
 
 def upload_page():
-    st.header("Upload daily reports")
+    dates = report_dates()
+    ui.header("Upload daily reports", "Drop the PDF reports in the right box, then press Process.",
+              f"Latest: {dates[0]}" if dates else "")
     files = {}
     cols = st.columns(3)
-    for col, (kind, title, help_) in zip(cols, UPLOAD_SLOTS):
+    for i, (col, (kind, title, help_)) in enumerate(zip(cols, UPLOAD_SLOTS), 1):
         with col:
-            st.subheader(title)
-            st.caption(help_)
+            num, name = title.split(". ", 1)
+            st.markdown(f'<div class="up-card c{i}"><div class="n">Box {num}</div>'
+                        f'<div class="t">{name}</div><div class="h">{help_}</div></div>',
+                        unsafe_allow_html=True)
             files[kind] = st.file_uploader(title, type="pdf", accept_multiple_files=True,
                                            key=f"up_{kind}", label_visibility="collapsed")
-    if not st.button("Process reports", type="primary"):
+    st.write("")
+    if not st.button("⚙️  Process reports", type="primary"):
         return
     tmp = Path(tempfile.mkdtemp())
     saved, errors = [], []
@@ -178,23 +189,24 @@ def dashboard_page():
     if not dates:
         st.info("No reports uploaded yet. Go to **Upload** first.")
         return
-    top = st.columns([1, 1, 1, 1, 1])
     as_on = dates[0]  # always the newest uploaded report; older ones are only used for comparison
-    top[0].text_input("Report date (latest upload)", as_on, disabled=True)
-    category = top[1].selectbox("Category", R.CATEGORIES,
+    ui.header("Sales Dashboard", "Business, producers and cases by region, branch and manager.",
+              f"As on {as_on}")
+    top = st.columns(4)
+    category = top[0].selectbox("Category", R.CATEGORIES,
                                 help="Manager = Manager reports, DSF = Direct Sales Force (Consultant) reports")
     data = load(as_on, stamp(as_on))
     p = data["producers"]
     regions = ["All"] + [r for r in P.REGIONS if r in set(p["region"])]
-    region = top[2].selectbox("Region", regions)
+    region = top[1].selectbox("Region", regions)
     pr = p if region == "All" else p[p["region"] == region]
-    branch = top[3].selectbox("Branch", ["All"] + sorted(pr["branch"].dropna().unique()))
+    branch = top[2].selectbox("Branch", ["All"] + sorted(pr["branch"].dropna().unique()))
     pb = pr if branch == "All" else pr[pr["branch"] == branch]
     mg = data["managers"]
     mg = mg if region == "All" else mg[mg["region"] == region]
     mg = mg if branch == "All" else mg[mg["branch"] == branch]
     mgr_names = sorted(set(pb["manager_name"].dropna()) | set(mg["agent_name"].dropna()))
-    manager = top[4].selectbox("Manager / Team", ["All"] + mgr_names)
+    manager = top[3].selectbox("Manager / Team", ["All"] + mgr_names)
 
     fd = apply_filters(data, region, branch, manager)
     fp = fd["producers"]
@@ -208,43 +220,46 @@ def dashboard_page():
     st.caption(f"Category: **{category}**. Figures from the "
                + ("Manager reports (010307 and Product Wise - Manager)." if category == "Manager"
                   else "DSF / Consultant reports (010308 and Product Wise - Consultant)."))
-    k = st.columns(6)
     if category == "Manager":
-        k[0].metric("Managers", f"{len(fm):,}")
+        kpis = [("Managers", f"{len(fm):,}")]
         prod_mtd = int(fm.producers.sum())
     else:
-        k[0].metric("DSF Headcount", f"{len(fp):,}")
+        kpis = [("DSF Headcount", f"{len(fp):,}")]
         prod_mtd = int((fp.mtd_new_business > 0).sum())
-    k[1].metric("MTD Business", money(src.mtd_new_business.sum()))
-    k[2].metric("YTD Business", money(src.ytd_new_business.sum()))
-    k[3].metric("YTD Withdrawal", money(src.ytd_withdrawal.sum()))
-    k[4].metric("YTD Inc/(Dec)", money(src.ytd_increase.sum()))
-    k[5].metric("Avg AUM Monthly", money(src.avg_aum_monthly.sum()))
-    k2 = st.columns(6)
-    k2[0].metric("MTD Producers", f"{prod_mtd:,}")
+    kpis += [("MTD Business", money(src.mtd_new_business.sum())),
+             ("YTD Business", money(src.ytd_new_business.sum())),
+             ("YTD Withdrawal", money(src.ytd_withdrawal.sum())),
+             ("YTD Inc/(Dec)", money(src.ytd_increase.sum())),
+             ("Avg AUM Monthly", money(src.avg_aum_monthly.sum())),
+             ("MTD Producers", f"{prod_mtd:,}")]
     if category == "DSF":
-        k2[1].metric("YTD Producers", f"{int((fp.ytd_new_business > 0).sum()):,}")
-    k2[2].metric("MTD Cases (MBT + LKP)", cases_txt(srcc.mtd_cases.sum()))
-    k2[3].metric("YTD Cases (MBT + LKP)", cases_txt(srcc.ytd_cases.sum()))
+        kpis.append(("YTD Producers", f"{int((fp.ytd_new_business > 0).sum()):,}"))
+    kpis += [("MTD Cases (MBT + LKP)", cases_txt(srcc.mtd_cases.sum())),
+             ("YTD Cases (MBT + LKP)", cases_txt(srcc.ytd_cases.sum()))]
+    ui.kpis(kpis)
 
     tables = R.build_tables(fd, category)
+    ui.section("Charts")
     c1, c2 = st.columns(2)
     group = "branch" if region != "All" or branch != "All" else "region"
     g = src.groupby(group)[["ytd_new_business", "ytd_withdrawal"]].sum().reset_index()
     g = g.melt(group, var_name="Measure", value_name="Amount")
     g["Measure"] = g["Measure"].map({"ytd_new_business": "YTD Business", "ytd_withdrawal": "YTD Withdrawal"})
     c1.plotly_chart(px.bar(g, x=group, y="Amount", color="Measure", barmode="group",
-                           title=f"YTD business by {group}", labels={group: ""}),
+                           title=f"YTD business by {group}", labels={group: ""},
+                           color_discrete_sequence=[ui.GREEN, ui.MAROON]).update_layout(legend_title_text=""),
                     width="stretch")
     prod = pd.DataFrame({"Product": P.PRODUCTS,
                          "Contribution": [src[f"ytd_{x.lower()}_contribution"].sum() for x in P.PRODUCTS]})
-    c2.plotly_chart(px.bar(prod, x="Product", y="Contribution", title="YTD contribution by product"),
+    c2.plotly_chart(px.bar(prod, x="Product", y="Contribution", title="YTD contribution by product",
+                           color_discrete_sequence=[ui.GOLD]),
                     width="stretch")
 
     # downloads
     label = "_".join(x.replace(" ", "") for x in (category, region, branch, manager) if x != "All")
     base = f"Sales_Report_{as_on}_{label}"
     tmp = Path(tempfile.mkdtemp())
+    ui.section("Reports")
     d1, d2, _ = st.columns([1, 1, 4])
     xlsx = R.to_excel(tables, as_on, str(tmp / f"{base}.xlsx"),
                       subtitles={n: f"Category: {category}" for n in tables})
@@ -280,20 +295,20 @@ def analysis_page():
     if not dates:
         st.info("No reports uploaded yet. Go to **Upload** first.")
         return
-    st.header("Analysis")
-    top = st.columns(5)
     as_on = dates[0]  # always the newest uploaded report; older ones are only used for comparison
-    top[0].text_input("Report date (latest upload)", as_on, disabled=True)
-    category = top[4].selectbox("Category (daily / monthly)", R.CATEGORIES,
+    ui.header("Analysis", "Daily and monthly comparison, ranking, inactive producers and new joiners.",
+              f"As on {as_on}")
+    top = st.columns(3)
+    category = top[2].selectbox("Category (daily / monthly)", R.CATEGORIES,
                                 help="Manager = Manager reports, DSF = Consultant reports")
     src = "managers" if category == "Manager" else "producers"
     history = {d: load(d, stamp(d)) for d in dates}
     data = history[as_on]
     p = data["producers"]
     regions = ["All"] + [r for r in P.REGIONS if r in set(p["region"])]
-    region = top[1].selectbox("Region", regions)
+    region = top[0].selectbox("Region", regions)
     pr = p if region == "All" else p[p["region"] == region]
-    branch = top[2].selectbox("Branch", ["All"] + sorted(pr["branch"].dropna().unique()))
+    branch = top[1].selectbox("Branch", ["All"] + sorted(pr["branch"].dropna().unique()))
 
     def filt(df):
         if region != "All":
@@ -410,10 +425,9 @@ def strength_page():
     if not dates:
         st.info("No reports uploaded yet. Go to **Upload** first.")
         return
-    st.header("Manager Strength (Region / Branch / Manager wise)")
-    top = st.columns(4)
     as_on = dates[0]  # always the newest uploaded report; older ones are only used for comparison
-    top[0].text_input("Report date (latest upload)", as_on, disabled=True)
+    ui.header("Manager Strength", "Team strength region, branch and manager wise.", f"As on {as_on}")
+    top = st.columns(3)
     history = {d: load(d, stamp(d)) for d in dates}
     data = history[as_on]
     hier = data["hierarchy"]
@@ -426,11 +440,11 @@ def strength_page():
     df = S.manager_strength(hier, data["managers"],
                             history[lm_date]["managers"] if lm_date else None)
     regions = ["All"] + [r for r in P.REGIONS if r in set(df["Region"])]
-    region = top[1].selectbox("Region", regions)
+    region = top[0].selectbox("Region", regions)
     df = df if region == "All" else df[df["Region"] == region]
-    branch = top[2].selectbox("Branch", ["All"] + sorted(df["Branch"].dropna().unique()))
+    branch = top[1].selectbox("Branch", ["All"] + sorted(df["Branch"].dropna().unique()))
     df = df if branch == "All" else df[df["Branch"] == branch]
-    manager = top[3].selectbox("Manager / Team", ["All"] + sorted(df["Manager Name"].dropna().unique()))
+    manager = top[2].selectbox("Manager / Team", ["All"] + sorted(df["Manager Name"].dropna().unique()))
     if manager != "All":
         # the manager plus every manager below them in the reporting line
         h = hier.set_index("agent_code")
@@ -469,13 +483,18 @@ def strength_page():
 
 
 # ------------------------------------------------------------------ layout
+PAGES = {"📊  Dashboard": dashboard_page, "📈  Analysis": analysis_page,
+         "👥  Manager Strength": strength_page, "⬆️  Upload Reports": upload_page}
 with st.sidebar:
-    st.title("📊 Sales Dashboard")
-    page = st.radio("Go to", ["Dashboard", "Analysis", "Manager Strength", "Upload"],
-                    label_visibility="collapsed")
+    ui.brand()
+    page = st.radio("Go to", list(PAGES), label_visibility="collapsed")
+    st.divider()
+    _dates = report_dates()
+    st.caption(f"Latest report: **{_dates[0]}**" if _dates else "No reports uploaded yet")
+    st.caption(f"Days uploaded: **{len(_dates)}**")
     st.caption("Regions: Karachi 1, 2, 3 and Hyderabad")
-    if st.button("Log out"):
+    if st.button("🔒  Log out", width="stretch"):
         st.session_state.clear()
         st.rerun()
 
-{"Upload": upload_page, "Analysis": analysis_page, "Manager Strength": strength_page}.get(page, dashboard_page)()
+PAGES[page]()

@@ -29,9 +29,19 @@ def to_num(s):
     return -v if neg else v
 
 
+def _pdftotext():
+    """pdftotext from the PATH, or the copy bundled in tools/poppler (Windows local setup)."""
+    import os
+    from pathlib import Path
+    exe = Path(__file__).parent / "tools" / "poppler" / "Library" / "bin" / "pdftotext.exe"
+    return str(exe) if os.name == "nt" and exe.exists() else "pdftotext"
+
+
 def pdf_text(path):
-    return subprocess.run(["pdftotext", "-layout", str(path), "-"],
-                          capture_output=True, text=True, check=True).stdout
+    out = subprocess.run([_pdftotext(), "-layout", "-enc", "UTF-8", str(path), "-"],
+                         capture_output=True, check=True,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+    return out.decode("utf-8", errors="replace")
 
 
 def norm_branch(name, strip_code=True):
