@@ -8,8 +8,9 @@ maxUploadSize = 50
 gatherUsageStats = false
 
 [theme]
-base = "dark"
+# Matches the "mint" style in ui.py (the default). For another style, see ui.STYLES.
+base = "light"
 primaryColor = "#0E9F6E"
-backgroundColor = "#0B1411"
-secondaryBackgroundColor = "#13201B"
-textColor = "#E8F1EC"
+backgroundColor = "#EEF6F1"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#17302A"

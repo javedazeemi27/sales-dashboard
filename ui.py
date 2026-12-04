@@ -1,7 +1,7 @@
 """Look and feel: a dark style and three light styles in Pak Qatar colours.
 
 Pick the style with UI_STYLE (environment variable or .streamlit/secrets.toml):
-dark, classic, mint or ivory. Keep the [theme] block in .streamlit/config.toml
+mint (default), classic, ivory or dark. Keep the [theme] block in .streamlit/config.toml
 in step with it (that colours the built-in inputs).
 """
 import os
@@ -61,8 +61,8 @@ def _style_name():
         name = st.secrets.get("UI_STYLE", "")
     except Exception:
         name = ""
-    name = (os.environ.get("UI_STYLE") or name or "dark").strip().lower()
-    return name if name in STYLES else "dark"
+    name = (os.environ.get("UI_STYLE") or name or "mint").strip().lower()
+    return name if name in STYLES else "mint"
 
 
 STYLE = _style_name()
